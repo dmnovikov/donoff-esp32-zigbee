@@ -5,6 +5,8 @@
 //   ADS1115 on I2C, 4 NTC thermistors   endpoints 20..23  temperature
 //   BMP280 on I2C                       endpoint 30 temperature, 31 pressure
 //   BH1750 on I2C                       endpoint 40       illuminance
+//   JSY-MK-333 on UART GPIO4 RX/GPIO5 TX endpoint 1       three-phase meter (see jsy333.h)
+// A JSY-MK-333 makes the device a meter, donoff-zjsy333, and nothing else is published.
 // The model is the main device found, in this order: ADS1115 donoff-zntc4, DS18B20 donoff-zds1820,
 // BMP280 donoff-zbmp280, BH1750 donoff-zbh1750; nothing found: donoff-zds1820 with one endpoint 10.
 // zigbee2mqtt learns the model and the endpoints at the interview; the z2m-donoff bridge asks for
@@ -25,12 +27,13 @@
 #include "onewire.h"
 #include "i2cdev.h"
 #include "ezbee/zdo/zdo_dev_srv_disc.h"
+#include "jsy333.h"
 #ifdef THERMOSTAT
 #include <Preferences.h>
 #include "thermostat.h"
 #endif
 
-static const int PIN_1WIRE = 1, PIN_SDA = 12, PIN_SCL = 22, PIN_RELAY = 10, PIN_BUTTON = 9;
+static const int PIN_1WIRE = 1, PIN_SDA = 12, PIN_SCL = 22, PIN_RELAY = 10, PIN_BUTTON = 9, PIN_JSY_RX = 4, PIN_JSY_TX = 5;
 static const uint32_t READ_MS = 10000, REPORT_MS = 60000;
 static const int MAX_DS = 4;
 
@@ -41,7 +44,8 @@ static Bh1750 bh;
 
 static uint8_t dsRom[MAX_DS][8];
 static int dsCount = 0;
-static bool hasAds = false, hasBmp = false, hasBh = false;
+static bool hasAds = false, hasBmp = false, hasBh = false, hasJsy = false;
+static Jsy333 jsy;
 
 // One value sent to Zigbee: on a change of at least `step`, and at least once a minute.
 struct Out {
@@ -58,6 +62,8 @@ static ZigbeeTempSensor *bmpTempEp;
 static ZigbeePressureSensor *bmpPressEp;
 static ZigbeeIlluminanceSensor *bhEp;
 static Out dsOut[MAX_DS], ntcOut[4], bmpTempOut, bmpPressOut, bhOut;
+static ZigbeeJsy333 *jsyEp;
+static Out jsyOut[ZigbeeJsy333::N_ATTR];
 
 static const char *model = "donoff-zds1820";
 
@@ -163,8 +169,33 @@ static void sendTemp(ZigbeeTempSensor *e, Out &o, float t) {
   if (o.due(t) && e->reportTemperature()) o.done(t);
 }
 
+// the meter: every value on its own change, the reports spaced (sent back to back, some fail)
+static void readJsy(bool z) {
+  Jsy333Data d;
+  if (!jsy.read(&d)) {
+    Serial.println("jsy333: no answer");
+    return;
+  }
+  Serial.printf("jsy333 U %.2f %.2f %.2f V, I %.2f %.2f %.2f A, P %ld %ld %ld / %ld W, PF %.3f %.3f %.3f, %.2f Hz, %.2f kWh\n",
+                d.u[0], d.u[1], d.u[2], d.i[0], d.i[1], d.i[2], (long)d.p[0], (long)d.p[1], (long)d.p[2], (long)d.pt,
+                d.pf[0], d.pf[1], d.pf[2], d.f, d.e);
+  if (!z) return;
+  float v[ZigbeeJsy333::N_ATTR];
+  jsyEp->set(d, v);
+  for (int k = 0; k < ZigbeeJsy333::N_ATTR; k++) {
+    if (!jsyOut[k].due(v[k])) continue;
+    if (jsyEp->report(k)) jsyOut[k].done(v[k]);
+    delay(300);
+  }
+}
+
 static void readAll() {
   bool z = Zigbee.connected();
+  if (hasJsy) {
+    readJsy(z);
+    if (!z) Serial.println("(not joined)");
+    return;
+  }
   if (dsCount > 0) {
     if (ow.reset()) {
       ow.skip();
@@ -268,16 +299,21 @@ void setup() {
   hasAds = ads.find();
   hasBmp = bmp.find();
   hasBh = bh.find();
+#ifndef THERMOSTAT
+  jsy.begin(PIN_JSY_RX, PIN_JSY_TX);
+  hasJsy = jsy.find();
+#endif
 #ifdef THERMOSTAT
   model = "donoff-ztherm";
 #else
-  if (hasAds) model = "donoff-zntc4";
+  if (hasJsy) model = "donoff-zjsy333";
+  else if (hasAds) model = "donoff-zntc4";
   else if (dsCount > 0) model = "donoff-zds1820";
   else if (hasBmp) model = "donoff-zbmp280";
   else if (hasBh) model = "donoff-zbh1750";
 #endif
-  Serial.printf("\nlab240 %s: ds18b20 %d, ads1115 %02x, bmp280 %02x, bh1750 %02x\n", model, dsCount, ads.addr,
-                bmp.addr, bh.addr);
+  Serial.printf("\nlab240 %s: ds18b20 %d, ads1115 %02x, bmp280 %02x, bh1750 %02x, jsy333 %d\n", model, dsCount, ads.addr,
+                bmp.addr, bh.addr, hasJsy);
 
   if (!Zigbee.role(ZIGBEE_ROUTER)) {
     Serial.println("zigbee: init failed, restarting");
@@ -296,8 +332,17 @@ void setup() {
   Zigbee.addEndpoint(therm);
   if (dsCount > 1) dsCount = 1;  // the z2m converter knows one sensor: the thermostat's
 #else
+  if (hasJsy) {
+    jsyEp = new ZigbeeJsy333(1);
+    setInfo(jsyEp);
+    Zigbee.addEndpoint(jsyEp);
+    // the steps of a new report: V, A, W, power factor, Hz, total W, kWh
+    static const float step[] = {1, 1, 1, 0.05f, 0.05f, 0.05f, 10, 10, 10, 0.02f, 0.02f, 0.02f, 0.05f, 10, 0.01f};
+    for (int k = 0; k < ZigbeeJsy333::N_ATTR; k++) jsyOut[k].step = step[k];
+    dsCount = 0, hasAds = hasBmp = hasBh = false;  // the meter only
+  }
   // nothing found: one DS18B20 endpoint, so the device has a model and an endpoint all the same
-  int nDs = (dsCount == 0 && !hasAds && !hasBmp && !hasBh) ? 1 : dsCount;
+  int nDs = (dsCount == 0 && !hasAds && !hasBmp && !hasBh && !hasJsy) ? 1 : dsCount;
   for (int i = 0; i < nDs; i++) dsEp[i] = tempEp(10 + i);
 #endif
 #ifdef TEST_CHIP_TEMP  // a test: the chip temperature as a second DS18B20
