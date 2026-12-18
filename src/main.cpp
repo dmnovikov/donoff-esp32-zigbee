@@ -172,10 +172,11 @@ static ZigbeeTempSensor *tempEp(uint8_t n) {
 
 static void sendTemp(ZigbeeTempSensor *e, Out &o, float t) {
   e->setTemperature(t);
-  if (o.due(t) && e->reportTemperature()) {
+  // straight to the coordinator: z2m binds only the first temperature endpoint, so a report to the
+  // bindings from the others (NTC 20..23, extra DS18B20) goes nowhere
+  if (o.due(t) && zbReport(e->getEndpoint(), EZB_ZCL_CLUSTER_ID_TEMPERATURE_MEASUREMENT,
+                           EZB_ZCL_ATTR_TEMPERATURE_MEASUREMENT_MEASURED_VALUE_ID))
     o.done(t);
-    zbBlink();
-  }
 }
 
 // the meter: every value on its own change, the reports spaced (sent back to back, some fail)
@@ -308,6 +309,11 @@ void setup() {
   pinMode(PIN_BUTTON, INPUT_PULLUP);
   zbLed(true);
   ow.begin();
+  // the lines idle high through the module's pull-ups: 0 here means no pull-up, no power or a short
+  pinMode(PIN_SDA, INPUT);
+  pinMode(PIN_SCL, INPUT);
+  delay(5);
+  Serial.printf("i2c idle: SDA %d SCL %d\n", digitalRead(PIN_SDA), digitalRead(PIN_SCL));
   Wire.begin(PIN_SDA, PIN_SCL, 100000);
   delay(1000);
   // every address that answers on the bus, to check the wiring

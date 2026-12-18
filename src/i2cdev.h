@@ -36,11 +36,14 @@ class Ads1115 {
   uint8_t addr = 0;
   Ntc ntc;
 
-  // find: the first ADS1115 at 0x48..0x4B; its config register is 0x8583 after reset.
+  // find: the first ADS1115 at 0x48..0x4B. Its config register keeps the last value written while the
+  // chip has power (after a restart of this board it holds our own last conversion), so write the
+  // reset value 0x8583 and read it back (the OS bit reads 1 when idle).
   bool find() {
     for (uint8_t a = 0x48; a <= 0x4B; a++) {
-      uint8_t b[2];
-      if (i2cPresent(a) && i2cRead(a, 0x01, b, 2) && (((b[0] << 8) | b[1]) & 0x7fff) == 0x0583) {
+      if (!i2cPresent(a)) continue;
+      uint8_t w[3] = {0x01, 0x85, 0x83}, b[2];
+      if (i2cWrite(a, w, 3) && i2cRead(a, 0x01, b, 2) && (((b[0] << 8) | b[1]) & 0x7fff) == 0x0583) {
         addr = a;
         return true;
       }
