@@ -1,17 +1,19 @@
-// Zigbee Thermostat server endpoint (ZCL 0x0201) for the lab240 thermostat on ESP32-H2.
-// zigbee2mqtt makes the thermostat from it by itself: local_temperature, occupied_heating_setpoint,
-// system_mode off/heat, running_state idle/heat. The regulation runs here, not in the bridge.
+// Zigbee Thermostat server endpoint (ZCL 0x0201) of the lab240 sensor board (ESP32-H2 / C6), endpoint 1:
+// local_temperature, occupied_heating_setpoint, system_mode off/heat, running_state idle/heat, plus the
+// hysteresis (Analog Output) and the sensor it follows (Analog Value: the endpoint of that sensor, 10..13
+// DS18B20, 20..23 NTC, 30 BMP/BME280; 0 = the first one found). The regulation runs here, not in the bridge.
 #pragma once
 #include "ZigbeeEP.h"
 #include "ezbee/zha.h"
 #include "ezbee/zcl/cluster/thermostat_desc.h"
 #include "ezbee/zcl/cluster/analog_output_desc.h"
+#include "ezbee/zcl/cluster/analog_value_desc.h"
 
 #include "zbreport.h"
 
 class ZigbeeThermostatServer : public ZigbeeEP {
 public:
-  explicit ZigbeeThermostatServer(uint8_t endpoint, float setpoint, bool heat, float hyst) : ZigbeeEP(endpoint) {
+  explicit ZigbeeThermostatServer(uint8_t endpoint, float setpoint, bool heat, float hyst, uint8_t src) : ZigbeeEP(endpoint) {
     _device_id = EZB_ZHA_THERMOSTAT_DEVICE_ID;
     _cfg.local_temperature = (int16_t)0x8000;  // unknown
     _cfg.control_sequence_of_operation = EZB_ZCL_THERMOSTAT_CONTROL_SEQUENCE_OF_OPERATION_HEATING_ONLY;
@@ -44,6 +46,13 @@ public:
     ezb_zcl_analog_output_cluster_desc_add_attr(a, EZB_ZCL_ATTR_ANALOG_OUTPUT_RESOLUTION_ID, &res);
     ezb_zcl_analog_output_cluster_desc_add_attr(a, EZB_ZCL_ATTR_ANALOG_OUTPUT_ENGINEERING_UNITS_ID, &units);
     ezb_af_endpoint_add_cluster_desc(_ep_desc, a);
+    // the sensor followed: an Analog Value with the endpoint of the sensor
+    _src = src;
+    ezb_zcl_analog_value_cluster_server_config_t vc = {.out_of_service = false, .present_value = (float)src, .status_flags = 0};
+    ezb_zcl_cluster_desc_t v = ezb_zcl_analog_value_create_cluster_desc(&vc, EZB_ZCL_CLUSTER_SERVER);
+    char vdesc[] = "\x06sensor";
+    ezb_zcl_analog_value_cluster_desc_add_attr(v, EZB_ZCL_ATTR_ANALOG_VALUE_DESCRIPTION_ID, vdesc);
+    ezb_af_endpoint_add_cluster_desc(_ep_desc, v);
     // ZCL has the running state not reportable; z2m learns the relay from these reports, so allow them
     static const uint16_t rep[] = {EZB_ZCL_ATTR_THERMOSTAT_THERMOSTAT_RUNNING_STATE_ID, EZB_ZCL_ATTR_THERMOSTAT_OCCUPIED_HEATING_SETPOINT_ID,
                                    EZB_ZCL_ATTR_THERMOSTAT_SYSTEM_MODE_ID, EZB_ZCL_ATTR_THERMOSTAT_LOCAL_TEMPERATURE_ID};
@@ -53,7 +62,12 @@ public:
     }
     ezb_zcl_attr_desc_t d = getEpClusterAttrDesc(EZB_ZCL_CLUSTER_ID_ANALOG_OUTPUT, EZB_ZCL_CLUSTER_SERVER, EZB_ZCL_ATTR_ANALOG_OUTPUT_PRESENT_VALUE_ID);
     if (d) ezb_zcl_attr_desc_set_access(d, (ezb_zcl_attr_access_t)(ezb_zcl_attr_desc_get_access(d) | EZB_ZCL_ATTR_ACCESS_REPORTING));
+    d = getEpClusterAttrDesc(EZB_ZCL_CLUSTER_ID_ANALOG_VALUE, EZB_ZCL_CLUSTER_SERVER, EZB_ZCL_ATTR_ANALOG_VALUE_PRESENT_VALUE_ID);
+    if (d)
+      ezb_zcl_attr_desc_set_access(
+          d, (ezb_zcl_attr_access_t)(ezb_zcl_attr_desc_get_access(d) | EZB_ZCL_ATTR_ACCESS_REPORTING | EZB_ZCL_ATTR_ACCESS_WRITE));
   }
+  uint8_t source() const { return _src; }
   float hyst() const { return _hyst; }
 
   // Set by writes from the network (the Zigbee task); read by the control code.
@@ -80,6 +94,12 @@ public:
       if (_cb) _cb();
       return;
     }
+    if (m->info.cluster_id == EZB_ZCL_CLUSTER_ID_ANALOG_VALUE && m->in.attribute.id == EZB_ZCL_ATTR_ANALOG_VALUE_PRESENT_VALUE_ID) {
+      float f = *(const float *)v;
+      _src = f < 0 || f > 240 ? 0 : (uint8_t)lroundf(f);
+      if (_cb) _cb();
+      return;
+    }
     if (m->info.cluster_id != EZB_ZCL_CLUSTER_ID_THERMOSTAT) return;
     switch (m->in.attribute.id) {
       case EZB_ZCL_ATTR_THERMOSTAT_OCCUPIED_HEATING_SETPOINT_ID: {
@@ -103,5 +123,6 @@ private:
   uint16_t _running = 0;  // bitmap16
   volatile uint8_t _mode = 0;
   volatile float _hyst;
+  volatile uint8_t _src = 0;
   void (*_cb)() = nullptr;
 };

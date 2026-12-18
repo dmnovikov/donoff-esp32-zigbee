@@ -1,4 +1,5 @@
-// lab240 Zigbee sensor on ESP32-H2: one firmware, the sensors found at start.
+// lab240 Zigbee sensor board on ESP32-H2 / ESP32-C6: one firmware, the sensors found at start, and a
+// thermostat that follows any of them.
 //
 // Found at start:
 //   DS18B20 on 1-Wire GPIO1 (up to 4)   endpoints 10..13  temperature
@@ -6,21 +7,21 @@
 //   BMP280 on I2C                       endpoint 30 temperature, 31 pressure
 //   BH1750 on I2C                       endpoint 40       illuminance
 //   JSY-MK-333 on UART GPIO4 RX/GPIO5 TX endpoint 1       three-phase meter (see jsy333.h)
-// A JSY-MK-333 makes the device a meter, donoff-zjsy333, and nothing else is published.
-// The model is the main device found, in this order: ADS1115 donoff-zntc4, DS18B20 donoff-zds1820,
-// BMP280 donoff-zbmp280, BH1750 donoff-zbh1750; nothing found: donoff-zds1820 with one endpoint 10.
+// A JSY-MK-333 makes the device a meter, donoff-zjsy333, and nothing else is published. Otherwise the
+// model is donoff-zsens whatever is connected: the name in donoff stays, the sensors follow what is found
+// (nothing found: one DS18B20 endpoint 10, so the device has an endpoint all the same).
 // zigbee2mqtt learns the model and the endpoints at the interview; the z2m-donoff bridge asks for
 // one again when the device announces itself: it does at every start (a router back in its network
 // sends no announcement by itself).
 //
-// Pins: GPIO1 1-Wire (4.7k to 3.3 V), GPIO12 SDA, GPIO22 SCL, GPIO10 relay (held low = off),
-// GPIO9 BOOT button: hold 5 s -> leave the network.
+// Pins (H2): GPIO1 1-Wire (4.7k to 3.3 V), GPIO12 SDA, GPIO22 SCL, GPIO10 relay (high = on),
+// GPIO9 BOOT button: hold 5 s -> leave the network. C6: see below.
 //
-// Build THERMOSTAT (env h2-therm): model donoff-ztherm. The first DS18B20 drives a Zigbee thermostat
-// on endpoint 1 (setpoint, mode off/heat, running state), the relay on GPIO10 heats; the regulation
-// runs here, so it goes on without the network. Also on endpoint 1: the hysteresis (analog output, 0.1..5 C):
-// heat on at setpoint - h, off at setpoint + h. Setpoint, mode and hysteresis are kept in flash.
-// No temperature (sensor lost twice in a row): the relay is off.
+// The thermostat (donoff-zsens, endpoint 1, see thermostat.h): setpoint, mode off/heat, running state,
+// hysteresis (heat on at setpoint - h, off at setpoint + h) and the sensor it follows (the endpoint of
+// one of the sensors above; 0 = the first one found: DS18B20, else NTC1, else BMP/BME280). The relay heats;
+// the regulation runs here, so it goes on without the network. Setpoint, mode, hysteresis and sensor are
+// kept in flash. No temperature (the sensor lost twice in a row, an NTC open or shorted): the relay is off.
 #include <Arduino.h>
 #include <Wire.h>
 #include "Zigbee.h"
@@ -28,10 +29,8 @@
 #include "i2cdev.h"
 #include "ezbee/zdo/zdo_dev_srv_disc.h"
 #include "jsy333.h"
-#ifdef THERMOSTAT
 #include <Preferences.h>
 #include "thermostat.h"
-#endif
 
 #if CONFIG_IDF_TARGET_ESP32C6
 // ESP32-C6: GPIO12/13 are USB, so I2C goes to GPIO3 SDA / GPIO2 SCL; the relay is on GPIO14, the pin where the H2 board
@@ -71,17 +70,17 @@ static Out dsOut[MAX_DS], ntcOut[4], bmpTempOut, bmpPressOut, bmpHumOut, bhOut;
 static ZigbeeJsy333 *jsyEp;
 static Out jsyOut[ZigbeeJsy333::N_ATTR];
 
-static const char *model = "donoff-zds1820";
+static const char *model = "donoff-zsens";
 
-#ifdef THERMOSTAT
-static ZigbeeThermostatServer *therm;
+static ZigbeeThermostatServer *therm;  // nullptr: the meter
 static Preferences prefs;
-static volatile float roomT = NAN;  // the first DS18B20, NAN: not known
+static volatile float roomT = NAN;  // the sensor followed, NAN: not known
 static volatile bool thermDirty = false;
 static bool relayOn = false;
 static Out thermOut;
 static uint32_t runAt = 0;
-static int dsFails = 0;
+static int srcFails = 0;
+static bool srcFed = false;  // the sensor followed was read in this pass
 
 static void setRelay(bool on) {
   if (on == relayOn) return;
@@ -104,9 +103,16 @@ static void control() {
 
 static void thermChanged() { thermDirty = true; }
 
+// srcEp: the endpoint of the sensor the thermostat follows: the one chosen, or the first one found.
+static uint8_t srcEp() {
+  uint8_t s = therm->source();
+  if (s) return s;
+  return dsCount > 0 ? 10 : hasAds ? 20 : hasBmp ? 30 : 10;
+}
+
 static void thermRoom(bool ok, float t) {
-  if (ok) dsFails = 0, roomT = t;
-  else if (++dsFails >= 2) roomT = NAN;
+  if (ok) srcFails = 0, roomT = t;
+  else if (++srcFails >= 2) roomT = NAN;
   control();
   if (!Zigbee.connected()) return;
   float r = roomT;
@@ -126,9 +132,17 @@ static void thermRoom(bool ok, float t) {
     }
     delay(300);
     zbReport(1, EZB_ZCL_CLUSTER_ID_ANALOG_OUTPUT, EZB_ZCL_ATTR_ANALOG_OUTPUT_PRESENT_VALUE_ID);
+    delay(300);
+    zbReport(1, EZB_ZCL_CLUSTER_ID_ANALOG_VALUE, EZB_ZCL_ATTR_ANALOG_VALUE_PRESENT_VALUE_ID);
   }
 }
-#endif
+
+// feed: a reading of the sensor of endpoint ep, for the thermostat if it follows that one.
+static void feed(uint8_t ep, bool ok, float t) {
+  if (!therm || ep != srcEp()) return;
+  srcFed = true;
+  thermRoom(ok, t);
+}
 
 // ---- DS18B20 ----
 static void findDs() {
@@ -206,6 +220,7 @@ static void readAll() {
     if (!z) Serial.println("(not joined)");
     return;
   }
+  srcFed = false;
   if (dsCount > 0) {
     if (ow.reset()) {
       ow.skip();
@@ -217,35 +232,31 @@ static void readAll() {
       bool ok = readDs(i, &t);
       if (ok) Serial.printf("ds%d %.2f C\n", i + 1, t);
       else Serial.printf("ds%d: error\n", i + 1);
-#ifdef THERMOSTAT
-      if (i == 0) {
-        thermRoom(ok, t);
-        continue;
-      }
-#endif
+      feed(10 + i, ok, t);
       if (ok && z) sendTemp(dsEp[i], dsOut[i], t);
     }
   }
-#ifdef THERMOSTAT
-  else thermRoom(false, NAN);
-#endif
 #ifdef TEST_CHIP_TEMP
   if (z) sendTemp(dsEp[dsCount], dsOut[dsCount], temperatureRead());
 #endif
   if (hasAds) {
     for (int ch = 0; ch < 4; ch++) {
       float t;
-      if (!ads.temp(ch, &t)) {  // open or shorted: -127, the donoff "no sensor"
+      bool ok = ads.temp(ch, &t);
+      if (!ok) {  // open or shorted: -127, the donoff "no sensor"
         Serial.printf("ntc%d open or shorted\n", ch + 1);
         t = -127;
       } else
         Serial.printf("ntc%d %.2f C\n", ch + 1, t);
+      feed(20 + ch, ok, t);
       if (z) sendTemp(ntcEp[ch], ntcOut[ch], t);
     }
   }
   if (hasBmp) {
     float t, p, h;
-    if (bmp.read(&t, &p, &h)) {
+    bool ok = bmp.read(&t, &p, &h);
+    feed(30, ok, t);
+    if (ok) {
       Serial.printf("bmp280 %.2f C %.1f hPa %.1f %%\n", t, p, h);
       if (z) {
         sendTemp(bmpTempEp, bmpTempOut, t);
@@ -277,6 +288,7 @@ static void readAll() {
       }
     }
   }
+  if (therm && !srcFed) thermRoom(false, NAN);  // the sensor followed is not on the board
   if (!z) Serial.println("(not joined)");
 }
 
@@ -348,19 +360,9 @@ void setup() {
     hasBmp = bmp.find();
     hasBh = bh.find();
   }
-#ifndef THERMOSTAT
   jsy.begin(PIN_JSY_RX, PIN_JSY_TX);
   hasJsy = jsy.find();
-#endif
-#ifdef THERMOSTAT
-  model = "donoff-ztherm";
-#else
   if (hasJsy) model = "donoff-zjsy333";
-  else if (hasAds) model = "donoff-zntc4";
-  else if (dsCount > 0) model = "donoff-zds1820";
-  else if (hasBmp) model = "donoff-zbmp280";
-  else if (hasBh) model = "donoff-zbh1750";
-#endif
   Serial.printf("\nlab240 %s: ds18b20 %d, ads1115 %02x, bmp280 %02x (chip %02x), bh1750 %02x, jsy333 %d\n", model, dsCount, ads.addr,
                 bmp.addr, bmp.chipId, bh.addr, hasJsy);
 
@@ -369,18 +371,6 @@ void setup() {
     delay(1000);
     ESP.restart();
   }
-#ifdef THERMOSTAT
-  prefs.begin("therm", false);
-  float sp = prefs.getFloat("sp", 20);
-  bool heat = prefs.getBool("heat", false);
-  float hyst = prefs.getFloat("hyst", 0.5f);
-  Serial.printf("thermostat: setpoint %.1f, %s, hysteresis %.1f\n", sp, heat ? "heat" : "off", hyst);
-  therm = new ZigbeeThermostatServer(1, sp, heat, hyst);
-  setInfo(therm);
-  therm->onChange(thermChanged);
-  Zigbee.addEndpoint(therm);
-  if (dsCount > 1) dsCount = 1;  // the z2m converter knows one sensor: the thermostat's
-#else
   if (hasJsy) {
     jsyEp = new ZigbeeJsy333(1);
     setInfo(jsyEp);
@@ -389,11 +379,22 @@ void setup() {
     static const float step[] = {1, 1, 1, 0.05f, 0.05f, 0.05f, 10, 10, 10, 0.02f, 0.02f, 0.02f, 0.05f, 10, 0.01f};
     for (int k = 0; k < ZigbeeJsy333::N_ATTR; k++) jsyOut[k].step = step[k];
     dsCount = 0, hasAds = hasBmp = hasBh = false;  // the meter only
+  } else {
+    prefs.begin("therm", false);
+    float sp = prefs.getFloat("sp", 20);
+    bool heat = prefs.getBool("heat", false);
+    float hyst = prefs.getFloat("hyst", 0.5f);
+    uint8_t src = prefs.getUChar("src", 0);
+    therm = new ZigbeeThermostatServer(1, sp, heat, hyst, src);
+    setInfo(therm);
+    therm->onChange(thermChanged);
+    Zigbee.addEndpoint(therm);
+    Serial.printf("thermostat: setpoint %.1f, %s, hysteresis %.1f, sensor %u (endpoint %u)\n", sp, heat ? "heat" : "off", hyst,
+                  src, srcEp());
   }
   // nothing found: one DS18B20 endpoint, so the device has a model and an endpoint all the same
   int nDs = (dsCount == 0 && !hasAds && !hasBmp && !hasBh && !hasJsy) ? 1 : dsCount;
   for (int i = 0; i < nDs; i++) dsEp[i] = tempEp(10 + i);
-#endif
 #ifdef TEST_CHIP_TEMP  // a test: the chip temperature as a second DS18B20
   dsEp[nDs] = tempEp(10 + nDs);
 #endif
@@ -437,8 +438,7 @@ void loop() {
     was = now;
   }
   checkButton();
-#ifndef THERMOSTAT
-  // bench checks over USB: "1" / "0" switches the relay (it starts off after every reset), "L" / "l" the RGB LED
+  // bench checks over USB: "1" / "0" switches the relay while the thermostat is off, "L" / "l" the RGB LED
   while (Serial.available()) {
     int c = Serial.read();
 #ifdef RGB_BUILTIN
@@ -449,12 +449,14 @@ void loop() {
     }
 #endif
     if (c != '0' && c != '1') continue;
+    if (therm && therm->heat()) {
+      Serial.println("relay: the thermostat is on, it drives the relay");
+      continue;
+    }
     digitalWrite(PIN_RELAY, c == '1' ? HIGH : LOW);
     Serial.printf("relay GPIO%d = %c\n", PIN_RELAY, c);
   }
-#endif
-#ifdef THERMOSTAT
-  if (thermDirty) {
+  if (therm && thermDirty) {
     thermDirty = false;
     float sp = therm->setpoint();
     bool heat = therm->heat();
@@ -462,10 +464,15 @@ void loop() {
     prefs.putBool("heat", heat);
     float hyst = therm->hyst();
     prefs.putFloat("hyst", hyst);
-    Serial.printf("thermostat: setpoint %.1f, %s, hysteresis %.1f\n", sp, heat ? "heat" : "off", hyst);
+    uint8_t src = therm->source();
+    if (src != prefs.getUChar("src", 0)) {  // another sensor: its temperature comes with the next reading
+      prefs.putUChar("src", src);
+      roomT = NAN, srcFails = 0;
+    }
+    Serial.printf("thermostat: setpoint %.1f, %s, hysteresis %.1f, sensor %u (endpoint %u)\n", sp, heat ? "heat" : "off", hyst,
+                  src, srcEp());
     control();
     runAt = 0;  // report the state again at the next reading
   }
-#endif
   delay(100);
 }
