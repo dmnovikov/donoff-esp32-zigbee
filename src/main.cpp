@@ -321,16 +321,29 @@ void setup() {
   delay(1000);
   // every address that answers on the bus, to check the wiring
   Serial.printf("i2c SDA GPIO%d SCL GPIO%d:", PIN_SDA, PIN_SCL);
+  int answered = 0;
   for (uint8_t a = 0x08; a < 0x78; a++) {
     Wire.beginTransmission(a);
-    if (Wire.endTransmission() == 0) Serial.printf(" %02x", a);
+    if (Wire.endTransmission() == 0) {
+      Serial.printf(" %02x", a);
+      answered++;
+    }
   }
   Serial.println();
+  // a line without a pull-up acks every address, and the reads that follow crash the I2C driver:
+  // such a bus is left alone, the other sensors go on
+  bool i2cOk = answered <= 8;
+  if (!i2cOk) {
+    Serial.printf("i2c: %d addresses answer: no pull-up on a line? the bus is not used\n", answered);
+    Wire.end();
+  }
 
   findDs();
-  hasAds = ads.find();
-  hasBmp = bmp.find();
-  hasBh = bh.find();
+  if (i2cOk) {
+    hasAds = ads.find();
+    hasBmp = bmp.find();
+    hasBh = bh.find();
+  }
 #ifndef THERMOSTAT
   jsy.begin(PIN_JSY_RX, PIN_JSY_TX);
   hasJsy = jsy.find();
