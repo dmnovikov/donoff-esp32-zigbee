@@ -2,13 +2,18 @@
 #pragma once
 #include "ZigbeeEP.h"
 
-// zbBlink: a short green flash of the board's RGB LED (GPIO8 on the C6 and H2 DevKits) for every
-// report that went out to zigbee2mqtt.
+// zbBlink: the board's RGB LED (GPIO8 on the C6 and H2 DevKits) is on all the time, dim green, and goes out
+// for a moment on every report sent to zigbee2mqtt. zbLed(true) lights it at start.
+static void zbLed(bool on) {
+#ifdef RGB_BUILTIN
+  rgbLedWrite(RGB_BUILTIN, 0, on ? 40 : 0, 0);
+#endif
+}
 static void zbBlink() {
 #ifdef RGB_BUILTIN
-  rgbLedWrite(RGB_BUILTIN, 0, 40, 0);
-  delay(40);
-  rgbLedWrite(RGB_BUILTIN, 0, 0, 0);
+  zbLed(false);
+  delay(60);
+  zbLed(true);
 #endif
 }
 

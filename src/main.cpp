@@ -306,6 +306,7 @@ void setup() {
   pinMode(PIN_RELAY, OUTPUT);
   digitalWrite(PIN_RELAY, LOW);
   pinMode(PIN_BUTTON, INPUT_PULLUP);
+  zbLed(true);
   ow.begin();
   Wire.begin(PIN_SDA, PIN_SCL, 100000);
   delay(1000);
@@ -400,9 +401,16 @@ void loop() {
   }
   checkButton();
 #ifndef THERMOSTAT
-  // bench check of the relay wiring: "1" / "0" over USB switches it (it starts off after every reset)
+  // bench checks over USB: "1" / "0" switches the relay (it starts off after every reset), "L" / "l" the RGB LED
   while (Serial.available()) {
     int c = Serial.read();
+#ifdef RGB_BUILTIN
+    if (c == 'L' || c == 'l') {  // the RGB LED on / off
+      zbLed(c == 'L');
+      Serial.printf("led %s\n", c == 'L' ? "on" : "off");
+      continue;
+    }
+#endif
     if (c != '0' && c != '1') continue;
     digitalWrite(PIN_RELAY, c == '1' ? HIGH : LOW);
     Serial.printf("relay GPIO%d = %c\n", PIN_RELAY, c);
