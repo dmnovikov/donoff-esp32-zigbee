@@ -34,9 +34,9 @@
 #endif
 
 #if CONFIG_IDF_TARGET_ESP32C6
-// ESP32-C6: GPIO12/13 are USB, so I2C goes to GPIO6/7; the relay is on GPIO14, the pin where the H2 board
+// ESP32-C6: GPIO12/13 are USB, so I2C goes to GPIO3 SDA / GPIO2 SCL; the relay is on GPIO14, the pin where the H2 board
 // has GPIO10; the rest as on the H2.
-static const int PIN_1WIRE = 1, PIN_SDA = 6, PIN_SCL = 7, PIN_RELAY = 14, PIN_BUTTON = 9, PIN_JSY_RX = 4, PIN_JSY_TX = 5;
+static const int PIN_1WIRE = 1, PIN_SDA = 3, PIN_SCL = 2, PIN_RELAY = 14, PIN_BUTTON = 9, PIN_JSY_RX = 4, PIN_JSY_TX = 5;
 #else
 static const int PIN_1WIRE = 1, PIN_SDA = 12, PIN_SCL = 22, PIN_RELAY = 10, PIN_BUTTON = 9, PIN_JSY_RX = 4, PIN_JSY_TX = 5;
 #endif
