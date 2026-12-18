@@ -14,7 +14,7 @@ void setup() {
   pinMode(PIN_RELAY, OUTPUT);
   digitalWrite(PIN_RELAY, LOW);
   Serial.printf("relay GPIO%d = 0; send 1 / 0 to switch\n", PIN_RELAY);
-  Serial.printf("\nnapi-h2 ds18b20 test, pin GPIO%d\n", PIN_1WIRE);
+  Serial.printf("\ndonoff-h2 ds18b20 test, pin GPIO%d\n", PIN_1WIRE);
 }
 
 // '1' -> relay pin high, '0' -> low; prints the pin level read back.

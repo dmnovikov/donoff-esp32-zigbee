@@ -1,4 +1,4 @@
-// zigbee2mqtt external converter: lab240 thermostat on ESP32-H2 (firmware napi-h2, build h2-therm).
+// zigbee2mqtt external converter: lab240 thermostat on ESP32-H2 (firmware donoff-h2, build h2-therm).
 // The generated definition does not do: the H2 has the Green Power endpoint 242 too, so z2m names the
 // thermostat properties with the suffix _1 and then cannot parse the device's own reports.
 import * as m from 'zigbee-herdsman-converters/lib/modernExtend';
