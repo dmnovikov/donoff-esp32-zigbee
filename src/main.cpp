@@ -310,6 +310,13 @@ void setup() {
   ow.begin();
   Wire.begin(PIN_SDA, PIN_SCL, 100000);
   delay(1000);
+  // every address that answers on the bus, to check the wiring
+  Serial.printf("i2c SDA GPIO%d SCL GPIO%d:", PIN_SDA, PIN_SCL);
+  for (uint8_t a = 0x08; a < 0x78; a++) {
+    Wire.beginTransmission(a);
+    if (Wire.endTransmission() == 0) Serial.printf(" %02x", a);
+  }
+  Serial.println();
 
   findDs();
   hasAds = ads.find();
