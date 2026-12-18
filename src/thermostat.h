@@ -1,5 +1,6 @@
 // Zigbee Thermostat server endpoint (ZCL 0x0201) of the lab240 sensor board (ESP32-H2 / C6), endpoint 1:
-// local_temperature, occupied_heating_setpoint, system_mode off/heat, running_state idle/heat, plus the
+// local_temperature, occupied_heating_setpoint (the setpoint of both modes, 0..150 C), system_mode
+// off/heat/cool, running_state idle/heat/cool (heat: on below the setpoint; cool, a fan: on above it), plus the
 // hysteresis (Analog Output) and the sensor it follows (Analog Value: the endpoint of that sensor, 10..13
 // DS18B20, 20..23 NTC, 30 BMP/BME280; 0 = the first one found). The regulation runs here, not in the bridge.
 #pragma once
@@ -13,11 +14,12 @@
 
 class ZigbeeThermostatServer : public ZigbeeEP {
 public:
-  explicit ZigbeeThermostatServer(uint8_t endpoint, float setpoint, bool heat, float hyst, uint8_t src) : ZigbeeEP(endpoint) {
+  explicit ZigbeeThermostatServer(uint8_t endpoint, float setpoint, uint8_t mode, float hyst, uint8_t src) : ZigbeeEP(endpoint) {
     _device_id = EZB_ZHA_THERMOSTAT_DEVICE_ID;
     _cfg.local_temperature = (int16_t)0x8000;  // unknown
-    _cfg.control_sequence_of_operation = EZB_ZCL_THERMOSTAT_CONTROL_SEQUENCE_OF_OPERATION_HEATING_ONLY;
-    _cfg.system_mode = heat ? EZB_ZCL_THERMOSTAT_SYSTEM_MODE_HEAT : EZB_ZCL_THERMOSTAT_SYSTEM_MODE_OFF;
+    _cfg.control_sequence_of_operation = EZB_ZCL_THERMOSTAT_CONTROL_SEQUENCE_OF_OPERATION_COOLING_AND_HEATING4_PIPES;
+    if (mode != EZB_ZCL_THERMOSTAT_SYSTEM_MODE_HEAT && mode != EZB_ZCL_THERMOSTAT_SYSTEM_MODE_COOL) mode = EZB_ZCL_THERMOSTAT_SYSTEM_MODE_OFF;
+    _cfg.system_mode = mode;
     _setpoint = (int16_t)lroundf(setpoint * 100);
     _mode = _cfg.system_mode;
     _ep_config = {.ep_id = _endpoint, .app_profile_id = EZB_AF_HA_PROFILE_ID, .app_device_id = EZB_ZHA_THERMOSTAT_DEVICE_ID, .app_device_version = 0, .reserved = 0};
@@ -72,15 +74,17 @@ public:
 
   // Set by writes from the network (the Zigbee task); read by the control code.
   float setpoint() const { return _setpoint / 100.0f; }
+  uint8_t mode() const { return _mode; }
   bool heat() const { return _mode == EZB_ZCL_THERMOSTAT_SYSTEM_MODE_HEAT; }
+  bool cool() const { return _mode == EZB_ZCL_THERMOSTAT_SYSTEM_MODE_COOL; }
   void onChange(void (*cb)()) { _cb = cb; }
 
   bool setLocal(float t) {
-    int16_t v = isnan(t) ? (int16_t)0x8000 : (int16_t)lroundf(t * 100);
+    int16_t v = isnan(t) ? (int16_t)0x8000 : (int16_t)lroundf(fminf(t, 327.0f) * 100);  // int16 in 0.01 C: up to 327.67
     return set(EZB_ZCL_ATTR_THERMOSTAT_LOCAL_TEMPERATURE_ID, &v);
   }
   bool setRunning(bool on) {
-    _running = on ? EZB_ZCL_THERMOSTAT_THERMOSTAT_RUNNING_STATE_HEAT_ON : 0;
+    _running = !on ? 0 : cool() ? EZB_ZCL_THERMOSTAT_THERMOSTAT_RUNNING_STATE_COOL_ON : EZB_ZCL_THERMOSTAT_THERMOSTAT_RUNNING_STATE_HEAT_ON;
     return set(EZB_ZCL_ATTR_THERMOSTAT_THERMOSTAT_RUNNING_STATE_ID, &_running);
   }
   bool report(uint16_t attr) { return zbReport(_endpoint, EZB_ZCL_CLUSTER_ID_THERMOSTAT, attr); }
@@ -119,7 +123,7 @@ private:
   }
   ezb_zcl_thermostat_cluster_server_config_t _cfg;
   volatile int16_t _setpoint;
-  int16_t _min = 500, _max = 3500;  // 5..35 C
+  int16_t _min = 0, _max = 15000;  // 0..150 C
   uint16_t _running = 0;  // bitmap16
   volatile uint8_t _mode = 0;
   volatile float _hyst;

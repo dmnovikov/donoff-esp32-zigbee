@@ -6,6 +6,7 @@
 //   ADS1115 on I2C, 4 NTC thermistors   endpoints 20..23  temperature
 //   BMP280 on I2C                       endpoint 30 temperature, 31 pressure
 //   BH1750 on I2C                       endpoint 40       illuminance
+//   MAX6675 thermocouple (software SPI) endpoint 50       temperature (open: -127)
 //   JSY-MK-333 on UART GPIO4 RX/GPIO5 TX endpoint 1       three-phase meter (see jsy333.h)
 // A JSY-MK-333 makes the device a meter, donoff-zjsy333, and nothing else is published. Otherwise the
 // model is donoff-zsens whatever is connected: the name in donoff stays, the sensors follow what is found
@@ -29,6 +30,7 @@
 #include "i2cdev.h"
 #include "ezbee/zdo/zdo_dev_srv_disc.h"
 #include "jsy333.h"
+#include "max6675.h"
 #include <Preferences.h>
 #include "thermostat.h"
 
@@ -36,8 +38,10 @@
 // ESP32-C6: GPIO12/13 are USB, so I2C goes to GPIO3 SDA / GPIO2 SCL; the relay is on GPIO14, the pin where the H2 board
 // has GPIO10; the rest as on the H2.
 static const int PIN_1WIRE = 1, PIN_SDA = 3, PIN_SCL = 2, PIN_RELAY = 14, PIN_BUTTON = 9, PIN_JSY_RX = 4, PIN_JSY_TX = 5;
+static const int PIN_TC_SCK = 6, PIN_TC_SO = 7, PIN_TC_CS = 0;  // MAX6675
 #else
 static const int PIN_1WIRE = 1, PIN_SDA = 12, PIN_SCL = 22, PIN_RELAY = 10, PIN_BUTTON = 9, PIN_JSY_RX = 4, PIN_JSY_TX = 5;
+static const int PIN_TC_SCK = 11, PIN_TC_SO = 13, PIN_TC_CS = 14;  // MAX6675
 #endif
 static const uint32_t READ_MS = 10000, REPORT_MS = 60000;
 static const int MAX_DS = 4;
@@ -46,10 +50,11 @@ static OneWireBus ow(PIN_1WIRE);
 static Ads1115 ads;
 static Bmp280 bmp;
 static Bh1750 bh;
+static Max6675 tc;
 
 static uint8_t dsRom[MAX_DS][8];
 static int dsCount = 0;
-static bool hasAds = false, hasBmp = false, hasBh = false, hasJsy = false;
+static bool hasAds = false, hasBmp = false, hasBh = false, hasJsy = false, hasTc = false;
 static Jsy333 jsy;
 
 // One value sent to Zigbee: on a change of at least `step`, and at least once a minute.
@@ -66,7 +71,8 @@ static ZigbeeTempSensor *ntcEp[4];
 static ZigbeeTempSensor *bmpTempEp;
 static ZigbeePressureSensor *bmpPressEp;
 static ZigbeeIlluminanceSensor *bhEp;
-static Out dsOut[MAX_DS], ntcOut[4], bmpTempOut, bmpPressOut, bmpHumOut, bhOut;
+static ZigbeeTempSensor *tcEp;
+static Out dsOut[MAX_DS], ntcOut[4], bmpTempOut, bmpPressOut, bmpHumOut, bhOut, tcOut;
 static ZigbeeJsy333 *jsyEp;
 static Out jsyOut[ZigbeeJsy333::N_ATTR];
 
@@ -95,19 +101,21 @@ static void control() {
   static SemaphoreHandle_t m = xSemaphoreCreateMutex();
   xSemaphoreTake(m, portMAX_DELAY);
   float t = roomT, sp = therm->setpoint(), h = therm->hyst();
-  if (!therm->heat() || isnan(t)) setRelay(false);
-  else if (t <= sp - h) setRelay(true);
-  else if (t >= sp + h) setRelay(false);
+  if (isnan(t) || (!therm->heat() && !therm->cool())) setRelay(false);
+  else if (therm->heat() ? t <= sp - h : t >= sp + h) setRelay(true);  // heat: below; cool (a fan): above
+  else if (therm->heat() ? t >= sp + h : t <= sp - h) setRelay(false);
   xSemaphoreGive(m);
 }
 
 static void thermChanged() { thermDirty = true; }
 
+static const char *modeName() { return therm->heat() ? "heat" : therm->cool() ? "cool" : "off"; }
+
 // srcEp: the endpoint of the sensor the thermostat follows: the one chosen, or the first one found.
 static uint8_t srcEp() {
   uint8_t s = therm->source();
   if (s) return s;
-  return dsCount > 0 ? 10 : hasAds ? 20 : hasBmp ? 30 : 10;
+  return hasTc ? 50 : dsCount > 0 ? 10 : hasAds ? 20 : hasBmp ? 30 : 10;
 }
 
 static void thermRoom(bool ok, float t) {
@@ -288,6 +296,15 @@ static void readAll() {
       }
     }
   }
+  if (hasTc) {
+    float t;
+    Max6675::Result r = tc.read(&t);
+    bool ok = r == Max6675::Ok;
+    if (ok) Serial.printf("tc %.2f C\n", t);
+    else Serial.printf("tc: %s (raw %04x)\n", r == Max6675::Open ? "thermocouple open" : "no answer", tc.raw);
+    feed(50, ok, t);
+    if (z) sendTemp(tcEp, tcOut, !ok ? -127 : t > 327 ? 327 : t);
+  }
   if (therm && !srcFed) thermRoom(false, NAN);  // the sensor followed is not on the board
   if (!z) Serial.println("(not joined)");
 }
@@ -360,11 +377,13 @@ void setup() {
     hasBmp = bmp.find();
     hasBh = bh.find();
   }
+  tc.begin(PIN_TC_SCK, PIN_TC_CS, PIN_TC_SO);
+  hasTc = tc.find();
   jsy.begin(PIN_JSY_RX, PIN_JSY_TX);
   hasJsy = jsy.find();
   if (hasJsy) model = "donoff-zjsy333";
-  Serial.printf("\nlab240 %s: ds18b20 %d, ads1115 %02x, bmp280 %02x (chip %02x), bh1750 %02x, jsy333 %d\n", model, dsCount, ads.addr,
-                bmp.addr, bmp.chipId, bh.addr, hasJsy);
+  Serial.printf("\nlab240 %s: ds18b20 %d, ads1115 %02x, bmp280 %02x (chip %02x), bh1750 %02x, max6675 %d, jsy333 %d\n", model, dsCount,
+                ads.addr, bmp.addr, bmp.chipId, bh.addr, hasTc, hasJsy);
 
   if (!Zigbee.role(ZIGBEE_ROUTER)) {
     Serial.println("zigbee: init failed, restarting");
@@ -378,22 +397,22 @@ void setup() {
     // the steps of a new report: V, A, W, power factor, Hz, total W, kWh
     static const float step[] = {1, 1, 1, 0.05f, 0.05f, 0.05f, 10, 10, 10, 0.02f, 0.02f, 0.02f, 0.05f, 10, 0.01f};
     for (int k = 0; k < ZigbeeJsy333::N_ATTR; k++) jsyOut[k].step = step[k];
-    dsCount = 0, hasAds = hasBmp = hasBh = false;  // the meter only
+    dsCount = 0, hasAds = hasBmp = hasBh = hasTc = false;  // the meter only
   } else {
     prefs.begin("therm", false);
     float sp = prefs.getFloat("sp", 20);
-    bool heat = prefs.getBool("heat", false);
+    uint8_t mode = prefs.getUChar("mode", prefs.getBool("heat", false) ? EZB_ZCL_THERMOSTAT_SYSTEM_MODE_HEAT : 0);
     float hyst = prefs.getFloat("hyst", 0.5f);
     uint8_t src = prefs.getUChar("src", 0);
-    therm = new ZigbeeThermostatServer(1, sp, heat, hyst, src);
+    therm = new ZigbeeThermostatServer(1, sp, mode, hyst, src);
     setInfo(therm);
     therm->onChange(thermChanged);
     Zigbee.addEndpoint(therm);
-    Serial.printf("thermostat: setpoint %.1f, %s, hysteresis %.1f, sensor %u (endpoint %u)\n", sp, heat ? "heat" : "off", hyst,
-                  src, srcEp());
+    Serial.printf("thermostat: setpoint %.1f, %s, hysteresis %.1f, sensor %u (endpoint %u)\n", sp, modeName(), hyst, src,
+                  srcEp());
   }
   // nothing found: one DS18B20 endpoint, so the device has a model and an endpoint all the same
-  int nDs = (dsCount == 0 && !hasAds && !hasBmp && !hasBh && !hasJsy) ? 1 : dsCount;
+  int nDs = (dsCount == 0 && !hasAds && !hasBmp && !hasBh && !hasTc && !hasJsy) ? 1 : dsCount;
   for (int i = 0; i < nDs; i++) dsEp[i] = tempEp(10 + i);
 #ifdef TEST_CHIP_TEMP  // a test: the chip temperature as a second DS18B20
   dsEp[nDs] = tempEp(10 + nDs);
@@ -412,6 +431,11 @@ void setup() {
     bmpPressEp->setTolerance(1);
     Zigbee.addEndpoint(bmpPressEp);
     bmpPressOut.step = 1;
+  }
+  if (hasTc) {
+    tcEp = tempEp(50);
+    tcEp->setMinMaxValue(0, 327);  // the ZCL temperature is int16 in 0.01 C: up to 327.67
+    tcOut.step = 0.5f;
   }
   if (hasBh) {
     bhEp = new ZigbeeIlluminanceSensor(40);
@@ -449,7 +473,7 @@ void loop() {
     }
 #endif
     if (c != '0' && c != '1') continue;
-    if (therm && therm->heat()) {
+    if (therm && (therm->heat() || therm->cool())) {
       Serial.println("relay: the thermostat is on, it drives the relay");
       continue;
     }
@@ -459,9 +483,8 @@ void loop() {
   if (therm && thermDirty) {
     thermDirty = false;
     float sp = therm->setpoint();
-    bool heat = therm->heat();
     prefs.putFloat("sp", sp);
-    prefs.putBool("heat", heat);
+    prefs.putUChar("mode", therm->mode());
     float hyst = therm->hyst();
     prefs.putFloat("hyst", hyst);
     uint8_t src = therm->source();
@@ -469,8 +492,8 @@ void loop() {
       prefs.putUChar("src", src);
       roomT = NAN, srcFails = 0;
     }
-    Serial.printf("thermostat: setpoint %.1f, %s, hysteresis %.1f, sensor %u (endpoint %u)\n", sp, heat ? "heat" : "off", hyst,
-                  src, srcEp());
+    Serial.printf("thermostat: setpoint %.1f, %s, hysteresis %.1f, sensor %u (endpoint %u)\n", sp, modeName(), hyst, src,
+                  srcEp());
     control();
     runAt = 0;  // report the state again at the next reading
   }
