@@ -33,7 +33,13 @@
 #include "thermostat.h"
 #endif
 
+#if CONFIG_IDF_TARGET_ESP32C6
+// ESP32-C6: GPIO12/13 are USB, so I2C goes to GPIO6/7; the C6FH4/FH8 (QFN32, MINI-1) has no GPIO10/11/14,
+// so the relay is on GPIO2; the rest as on the H2.
+static const int PIN_1WIRE = 1, PIN_SDA = 6, PIN_SCL = 7, PIN_RELAY = 2, PIN_BUTTON = 9, PIN_JSY_RX = 4, PIN_JSY_TX = 5;
+#else
 static const int PIN_1WIRE = 1, PIN_SDA = 12, PIN_SCL = 22, PIN_RELAY = 10, PIN_BUTTON = 9, PIN_JSY_RX = 4, PIN_JSY_TX = 5;
+#endif
 static const uint32_t READ_MS = 10000, REPORT_MS = 60000;
 static const int MAX_DS = 4;
 
