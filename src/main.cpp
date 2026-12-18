@@ -235,7 +235,10 @@ static void readAll() {
   if (hasAds) {
     for (int ch = 0; ch < 4; ch++) {
       float t;
-      if (!ads.temp(ch, &t)) continue;  // open or shorted: not sent
+      if (!ads.temp(ch, &t)) {  // open or shorted: not sent
+        Serial.printf("ntc%d open or shorted\n", ch + 1);
+        continue;
+      }
       Serial.printf("ntc%d %.2f C\n", ch + 1, t);
       if (z) sendTemp(ntcEp[ch], ntcOut[ch], t);
     }

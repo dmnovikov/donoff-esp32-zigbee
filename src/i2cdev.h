@@ -56,8 +56,15 @@ class Ads1115 {
     uint16_t cfg = 0x8000 | ((4 + ch) << 12) | (1 << 9) | (1 << 8) | (4 << 5) | 3;
     uint8_t w[3] = {0x01, (uint8_t)(cfg >> 8), (uint8_t)cfg};
     if (!i2cWrite(addr, w, 3)) return NAN;
-    delay(10);
+    // wait for the end of the conversion (OS bit back to 1), not a fixed time: read too early, the
+    // result register still holds the previous input
     uint8_t b[2];
+    uint32_t t0 = millis();
+    do {
+      delay(2);
+      if (!i2cRead(addr, 0x01, b, 2)) return NAN;
+      if (millis() - t0 > 100) return NAN;
+    } while (!(b[0] & 0x80));
     if (!i2cRead(addr, 0x00, b, 2)) return NAN;
     return (int16_t)((b[0] << 8) | b[1]) * 4.096f / 32768.0f;
   }
