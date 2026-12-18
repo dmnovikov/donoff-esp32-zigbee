@@ -97,10 +97,13 @@ class Bmp280 {
     return false;
   }
 
-  // read: temperature (C) and pressure (hPa).
-  bool read(float *t, float *p) {
-    uint8_t b[6];
-    if (!i2cRead(addr, 0xF7, b, 6)) return false;
+  bool hasHumidity() const { return chipId == 0x60; }
+
+  // read: temperature (C), pressure (hPa) and, a BME280 only, relative humidity (%; NAN otherwise).
+  bool read(float *t, float *p, float *h = nullptr) {
+    uint8_t b[8];
+    if (h) *h = NAN;
+    if (!i2cRead(addr, 0xF7, b, hasHumidity() ? 8 : 6)) return false;
     int32_t adcP = (b[0] << 12) | (b[1] << 4) | (b[2] >> 4);
     int32_t adcT = (b[3] << 12) | (b[4] << 4) | (b[5] >> 4);
     if (adcT == 0x80000) return false;  // no measurement yet
@@ -119,12 +122,25 @@ class Bmp280 {
     v1 = P9 * pr * pr / 2147483648.0;
     v2 = pr * P8 / 32768.0;
     *p = (pr + (v1 + v2 + P7) / 16.0) / 100.0;
+    if (h && hasHumidity()) {
+      int32_t adcH = (b[6] << 8) | b[7];
+      if (adcH != 0x8000) {  // 0x8000: humidity skipped
+        double x = fine - 76800.0;
+        x = (adcH - (H4 * 64.0 + H5 / 16384.0 * x)) *
+            (H2 / 65536.0 * (1.0 + H6 / 67108864.0 * x * (1.0 + H3 / 67108864.0 * x)));
+        x = x * (1.0 - H1 * x / 524288.0);
+        *h = x < 0 ? 0 : x > 100 ? 100 : x;
+      }
+    }
     return true;
   }
 
  private:
   uint16_t T1, P1;
   int16_t T2, T3, P2, P3, P4, P5, P6, P7, P8, P9;
+  uint8_t H1 = 0, H3 = 0;  // BME280 humidity
+  int16_t H2 = 0, H4 = 0, H5 = 0;
+  int8_t H6 = 0;
 
   bool init() {
     uint8_t c[24];
@@ -132,6 +148,17 @@ class Bmp280 {
     auto u = [&](int i) { return (uint16_t)(c[i] | (c[i + 1] << 8)); };
     T1 = u(0), T2 = u(2), T3 = u(4);
     P1 = u(6), P2 = u(8), P3 = u(10), P4 = u(12), P5 = u(14), P6 = u(16), P7 = u(18), P8 = u(20), P9 = u(22);
+    if (hasHumidity()) {
+      uint8_t h[7];
+      if (!i2cRead(addr, 0xA1, &H1, 1) || !i2cRead(addr, 0xE1, h, 7)) return false;
+      H2 = (int16_t)(h[0] | (h[1] << 8));
+      H3 = h[2];
+      H4 = (int16_t)((int8_t)h[3] * 16 | (h[4] & 0x0F));
+      H5 = (int16_t)((int8_t)h[5] * 16 | (h[4] >> 4));
+      H6 = (int8_t)h[6];
+      uint8_t hum[2] = {0xF2, 0x01};  // humidity x1; takes effect with the write of 0xF4 below
+      if (!i2cWrite(addr, hum, 2)) return false;
+    }
     uint8_t cfg[2] = {0xF5, 0xA8};   // standby 1 s, filter x4
     uint8_t meas[2] = {0xF4, 0x57};  // temperature x2, pressure x16, normal mode
     return i2cWrite(addr, cfg, 2) && i2cWrite(addr, meas, 2);

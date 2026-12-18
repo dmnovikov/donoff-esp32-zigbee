@@ -67,7 +67,7 @@ static ZigbeeTempSensor *ntcEp[4];
 static ZigbeeTempSensor *bmpTempEp;
 static ZigbeePressureSensor *bmpPressEp;
 static ZigbeeIlluminanceSensor *bhEp;
-static Out dsOut[MAX_DS], ntcOut[4], bmpTempOut, bmpPressOut, bhOut;
+static Out dsOut[MAX_DS], ntcOut[4], bmpTempOut, bmpPressOut, bmpHumOut, bhOut;
 static ZigbeeJsy333 *jsyEp;
 static Out jsyOut[ZigbeeJsy333::N_ATTR];
 
@@ -244,11 +244,17 @@ static void readAll() {
     }
   }
   if (hasBmp) {
-    float t, p;
-    if (bmp.read(&t, &p)) {
-      Serial.printf("bmp280 %.2f C %.1f hPa\n", t, p);
+    float t, p, h;
+    if (bmp.read(&t, &p, &h)) {
+      Serial.printf("bmp280 %.2f C %.1f hPa %.1f %%\n", t, p, h);
       if (z) {
         sendTemp(bmpTempEp, bmpTempOut, t);
+        if (!isnan(h)) {  // BME280: the humidity on the temperature endpoint 30
+          bmpTempEp->setHumidity(h);
+          if (bmpHumOut.due(h) && zbReport(30, EZB_ZCL_CLUSTER_ID_REL_HUMIDITY_MEASUREMENT,
+                                           EZB_ZCL_ATTR_REL_HUMIDITY_MEASUREMENT_MEASURED_VALUE_ID))
+            bmpHumOut.done(h);
+        }
         bmpPressEp->setPressure((int16_t)lroundf(p));
         if (bmpPressOut.due(p) && zbReport(bmpPressEp->getEndpoint(), EZB_ZCL_CLUSTER_ID_PRESSURE_MEASUREMENT,
                                            EZB_ZCL_ATTR_PRESSURE_MEASUREMENT_MEASURED_VALUE_ID))
@@ -395,6 +401,10 @@ void setup() {
     for (int ch = 0; ch < 4; ch++) ntcEp[ch] = tempEp(20 + ch);
   if (hasBmp) {
     bmpTempEp = tempEp(30);
+    if (bmp.hasHumidity()) {
+      bmpTempEp->addHumiditySensor(0, 100, 1);
+      bmpHumOut.step = 1;
+    }
     bmpPressEp = new ZigbeePressureSensor(31);
     setInfo(bmpPressEp);
     bmpPressEp->setMinMaxValue(300, 1100);
