@@ -34,9 +34,9 @@
 #endif
 
 #if CONFIG_IDF_TARGET_ESP32C6
-// ESP32-C6: GPIO12/13 are USB, so I2C goes to GPIO6/7; the C6FH4/FH8 (QFN32, MINI-1) has no GPIO10/11/14,
-// so the relay is on GPIO2; the rest as on the H2.
-static const int PIN_1WIRE = 1, PIN_SDA = 6, PIN_SCL = 7, PIN_RELAY = 2, PIN_BUTTON = 9, PIN_JSY_RX = 4, PIN_JSY_TX = 5;
+// ESP32-C6: GPIO12/13 are USB, so I2C goes to GPIO6/7; the relay is on GPIO14, the pin where the H2 board
+// has GPIO10; the rest as on the H2.
+static const int PIN_1WIRE = 1, PIN_SDA = 6, PIN_SCL = 7, PIN_RELAY = 14, PIN_BUTTON = 9, PIN_JSY_RX = 4, PIN_JSY_TX = 5;
 #else
 static const int PIN_1WIRE = 1, PIN_SDA = 12, PIN_SCL = 22, PIN_RELAY = 10, PIN_BUTTON = 9, PIN_JSY_RX = 4, PIN_JSY_TX = 5;
 #endif
@@ -390,6 +390,15 @@ void loop() {
     was = now;
   }
   checkButton();
+#ifndef THERMOSTAT
+  // bench check of the relay wiring: "1" / "0" over USB switches it (it starts off after every reset)
+  while (Serial.available()) {
+    int c = Serial.read();
+    if (c != '0' && c != '1') continue;
+    digitalWrite(PIN_RELAY, c == '1' ? HIGH : LOW);
+    Serial.printf("relay GPIO%d = %c\n", PIN_RELAY, c);
+  }
+#endif
 #ifdef THERMOSTAT
   if (thermDirty) {
     thermDirty = false;
