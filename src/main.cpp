@@ -172,7 +172,10 @@ static ZigbeeTempSensor *tempEp(uint8_t n) {
 
 static void sendTemp(ZigbeeTempSensor *e, Out &o, float t) {
   e->setTemperature(t);
-  if (o.due(t) && e->reportTemperature()) o.done(t);
+  if (o.due(t) && e->reportTemperature()) {
+    o.done(t);
+    zbBlink();
+  }
 }
 
 // the meter: every value on its own change, the reports spaced (sent back to back, some fail)
@@ -243,7 +246,10 @@ static void readAll() {
       if (z) {
         sendTemp(bmpTempEp, bmpTempOut, t);
         bmpPressEp->setPressure((int16_t)lroundf(p));
-        if (bmpPressOut.due(p) && bmpPressEp->report()) bmpPressOut.done(p);
+        if (bmpPressOut.due(p) && bmpPressEp->report()) {
+          bmpPressOut.done(p);
+          zbBlink();
+        }
       }
     }
   }
@@ -256,7 +262,10 @@ static void readAll() {
         uint16_t mv = lx < 1 ? 0 : (uint16_t)lroundf(10000 * log10f(lx) + 1);
         bhEp->setIlluminance(mv);
         bhOut.step = fmaxf(1, (isnan(bhOut.sent) ? lx : bhOut.sent) * 0.1f);  // 10 %
-        if (bhOut.due(lx) && bhEp->report()) bhOut.done(lx);
+        if (bhOut.due(lx) && bhEp->report()) {
+          bhOut.done(lx);
+          zbBlink();
+        }
       }
     }
   }

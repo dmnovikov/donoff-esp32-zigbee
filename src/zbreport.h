@@ -2,6 +2,16 @@
 #pragma once
 #include "ZigbeeEP.h"
 
+// zbBlink: a short green flash of the board's RGB LED (GPIO8 on the C6 and H2 DevKits) for every
+// report that went out to zigbee2mqtt.
+static void zbBlink() {
+#ifdef RGB_BUILTIN
+  rgbLedWrite(RGB_BUILTIN, 0, 40, 0);
+  delay(40);
+  rgbLedWrite(RGB_BUILTIN, 0, 0, 0);
+#endif
+}
+
 // zbReport: an attribute report straight to the coordinator (zigbee2mqtt), endpoint 1. Reports to
 // bindings ("no address") go nowhere when z2m has not bound the cluster, as with the thermostat.
 static bool zbReport(uint8_t ep, uint16_t cluster, uint16_t attr) {
@@ -18,5 +28,7 @@ static bool zbReport(uint8_t ep, uint16_t cluster, uint16_t attr) {
   ezb_err_t err = ezb_zcl_report_attr_cmd_req(&r);
   esp_zigbee_lock_release();
   if (err != EZB_ERR_NONE) Serial.printf("report %u/0x%04x/0x%04x failed: 0x%x\n", ep, cluster, attr, (unsigned)err);
-  return err == EZB_ERR_NONE;
+  if (err != EZB_ERR_NONE) return false;
+  zbBlink();
+  return true;
 }
