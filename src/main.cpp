@@ -250,10 +250,9 @@ static void readAll() {
       if (z) {
         sendTemp(bmpTempEp, bmpTempOut, t);
         bmpPressEp->setPressure((int16_t)lroundf(p));
-        if (bmpPressOut.due(p) && bmpPressEp->report()) {
+        if (bmpPressOut.due(p) && zbReport(bmpPressEp->getEndpoint(), EZB_ZCL_CLUSTER_ID_PRESSURE_MEASUREMENT,
+                                           EZB_ZCL_ATTR_PRESSURE_MEASUREMENT_MEASURED_VALUE_ID))
           bmpPressOut.done(p);
-          zbBlink();
-        }
       }
     }
   }
@@ -266,10 +265,9 @@ static void readAll() {
         uint16_t mv = lx < 1 ? 0 : (uint16_t)lroundf(10000 * log10f(lx) + 1);
         bhEp->setIlluminance(mv);
         bhOut.step = fmaxf(1, (isnan(bhOut.sent) ? lx : bhOut.sent) * 0.1f);  // 10 %
-        if (bhOut.due(lx) && bhEp->report()) {
+        if (bhOut.due(lx) && zbReport(bhEp->getEndpoint(), EZB_ZCL_CLUSTER_ID_ILLUMINANCE_MEASUREMENT,
+                                      EZB_ZCL_ATTR_ILLUMINANCE_MEASUREMENT_MEASURED_VALUE_ID))
           bhOut.done(lx);
-          zbBlink();
-        }
       }
     }
   }
@@ -357,8 +355,8 @@ void setup() {
   else if (hasBmp) model = "donoff-zbmp280";
   else if (hasBh) model = "donoff-zbh1750";
 #endif
-  Serial.printf("\nlab240 %s: ds18b20 %d, ads1115 %02x, bmp280 %02x, bh1750 %02x, jsy333 %d\n", model, dsCount, ads.addr,
-                bmp.addr, bh.addr, hasJsy);
+  Serial.printf("\nlab240 %s: ds18b20 %d, ads1115 %02x, bmp280 %02x (chip %02x), bh1750 %02x, jsy333 %d\n", model, dsCount, ads.addr,
+                bmp.addr, bmp.chipId, bh.addr, hasJsy);
 
   if (!Zigbee.role(ZIGBEE_ROUTER)) {
     Serial.println("zigbee: init failed, restarting");

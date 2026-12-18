@@ -82,12 +82,14 @@ class Ads1115 {
 // ---- BMP280 ----
 class Bmp280 {
  public:
-  uint8_t addr = 0;
+  uint8_t addr = 0, chipId = 0;
 
   bool find() {
     for (uint8_t a : {0x76, 0x77}) {
-      uint8_t id;
-      if (i2cPresent(a) && i2cRead(a, 0xD0, &id, 1) && id == 0x58) {
+      uint8_t id = 0;
+      // 0x58 BMP280; 0x60 BME280 (often sold as a BMP280): the same temperature and pressure
+      if (i2cPresent(a) && i2cRead(a, 0xD0, &id, 1) && (id == 0x58 || id == 0x60)) {
+        chipId = id;
         addr = a;
         return init();
       }
