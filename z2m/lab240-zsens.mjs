@@ -1,4 +1,4 @@
-// zigbee2mqtt external converter: the lab240 sensor board on ESP32-H2 / ESP32-C6 (firmware donoff-h2),
+// zigbee2mqtt external converter: the lab240 sensor board on ESP32-H2 / ESP32-C6 (firmware donoff-esp32-zigbee),
 // model donoff-zsens. The sensors are the ones the board found at start: only the endpoints it has are
 // exposed (temperature_10.._13 DS18B20, temperature_20.._23 NTC, temperature_30 / humidity_30 /
 // pressure_31 BMP/BME280, illuminance_40 BH1750, temperature_50 MAX6675 thermocouple). Endpoint 1 is the

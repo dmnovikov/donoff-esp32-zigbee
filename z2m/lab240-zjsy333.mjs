@@ -1,4 +1,4 @@
-// zigbee2mqtt external converter: lab240 three-phase meter JSY-MK-333 on ESP32-H2 (firmware donoff-h2).
+// zigbee2mqtt external converter: lab240 three-phase meter JSY-MK-333 on ESP32-H2 (firmware donoff-esp32-zigbee).
 // The H2 has the Green Power endpoint 242 first, so the generated definition does not do (see lab240-ztherm).
 // The device sends its own reports (no reporting is configured): per phase U, I, P, power factor;
 // frequency, total power, total energy. Scales are fixed in the firmware.
